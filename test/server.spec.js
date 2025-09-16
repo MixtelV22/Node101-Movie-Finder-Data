@@ -1,108 +1,201 @@
-const chai = require('chai');
-const chaiHttp = require('chai-http');
+const request = require('supertest');
+
+// Mock axios before requiring the app
+jest.mock('axios');
 const axios = require('axios');
-const mockAdapter = require('axios-mock-adapter');
-const app = require('../server/app');
 
-// Connect mock adapter
-const mock = new mockAdapter(axios.create());
-const movieData = [
-  { "Title": "Guardians of the Galaxy Vol. 2", "Year": "2017" },
-  { "Title": "Baby Driver", "Year": "2017" }
-]
+describe('Movie Finder Data Server', () => {
+  // Import app after mocking axios
+  const app = require('../server/app');
 
-/**
- * Removes movie from data array after first successful call
- * @param {number} i - movieData index
- */
-function withMovie(i) {
-  return () => {
-    if (movieData[i]) {
-      const movie = movieData[i];
-      movieData[i] = null;
-      return [200, movie];
-    }
-    
-    return [500];
-  }
-}
-
-
-mock
-  .onGet('http://www.omdbapi.com', { params: { i: 'tt3896198', apiKey: '8730e0e' }})
-  .replyOnce(withMovie(0))
-	.onGet('http://www.omdbapi.com/', { params: { i: 'tt3896198', apiKey: '8730e0e' }})
-  .replyOnce(withMovie(0))
-  .onGet('http://www.omdbapi.com/?i=tt3896198&apikey=8730e0e')
-  .replyOnce(withMovie(0))
-  .onGet('http://www.omdbapi.com/?apikey=8730e0e&i=tt3896198')
-  .replyOnce(withMovie(0))
-  .onGet('http://www.omdbapi.com', { params: { t: 'baby driver', apiKey: '8730e0e' }})
-  .replyOnce(withMovie(1))
-  .onGet('http://www.omdbapi.com/', { params: { t: 'baby driver', apiKey: '8730e0e' }})
-  .replyOnce(withMovie(1))
-  .onGet('http://www.omdbapi.com/?t=baby%20driver&apikey=8730e0e')
-  .replyOnce(withMovie(1))
-  .onGet('http://www.omdbapi.com/?apikey=8730e0e&t=baby%20driver')
-  .replyOnce(withMovie(1))
-
-const expect = chai.expect;
-chai.use(chaiHttp);
-
-describe("server module", function() {
-  this.timeout(6500);
-  it("GET /?i=tt3896198 responds with movie data", (done) => {
-	  chai.request(app)
-      .get('/?i=tt3896198')
-      .end((err, res) => {
-        expect(res).to.have.status(200);
-        expect(err).to.be.null;
-        expect(res.body.Title).to.equal('Guardians of the Galaxy Vol. 2');
-        done();
-    })
-	});
-
-	it("Second GET /?i=tt3896198 responds with movie data, without hitting OMDb", (done) => {
-	  chai.request(app)
-      .get('/?i=tt3896198')
-      .end((err, res) => {
-        expect(res).to.have.status(200);
-        expect(err).to.be.null;
-        expect(res.body.Title).to.equal('Guardians of the Galaxy Vol. 2');
-        done();
-    })
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Clear the cache between tests
+    Object.keys(app.__cache).forEach(key => delete app.__cache[key]);
   });
-  
-  it("GET /?t=baby%20driver responds with movie data", (done) => {
-	  chai.request(app)
-      .get('/?t=baby%20driver')
-      .end((err, res) => {
-        expect(res).to.have.status(200);
-        expect(err).to.be.null;
-        expect(res.body.Title).to.equal('Baby Driver');
-        done();
-    })
-	});
 
-	it("Second GET /?t=baby%20driver responds with movie data, without hitting OMDb", (done) => {
-	  chai.request(app)
-      .get('/?t=baby%20driver')
-      .end((err, res) => {
-        expect(res).to.have.status(200);
-        expect(err).to.be.null;
-        expect(res.body.Title).to.equal('Baby Driver');
-        done();
-    })
+  describe('GET /', () => {
+    it('should return 400 if no query parameters provided', async () => {
+      const response = await request(app)
+        .get('/')
+        .expect(400);
+      
+      expect(response.body.error).toMatch(/provide either IMDb ID/i);
+    });
+
+    it('should fetch movie data by IMDb ID', async () => {
+      const mockMovieData = {
+        Title: 'Guardians of the Galaxy Vol. 2',
+        Year: '2017',
+        imdbID: 'tt3896198',
+        Response: 'True'
+      };
+
+      axios.get.mockResolvedValueOnce({ data: mockMovieData });
+
+      const response = await request(app)
+        .get('/?i=tt3896198')
+        .expect(200);
+
+      expect(response.body).toEqual(mockMovieData);
+      expect(axios.get).toHaveBeenCalledWith('http://www.omdbapi.com/', {
+        params: {
+          apikey: process.env.OMDB_API_KEY,
+          i: 'tt3896198'
+        }
+      });
+    });
+
+    it('should fetch movie data by title', async () => {
+      const mockMovieData = {
+        Title: 'Baby Driver',
+        Year: '2017',
+        imdbID: 'tt3890160',
+        Response: 'True'
+      };
+
+      axios.get.mockResolvedValueOnce({ data: mockMovieData });
+
+      const response = await request(app)
+        .get('/?t=baby%20driver')
+        .expect(200);
+
+      expect(response.body).toEqual(mockMovieData);
+      expect(axios.get).toHaveBeenCalledWith('http://www.omdbapi.com/', {
+        params: {
+          apikey: process.env.OMDB_API_KEY,
+          t: 'baby driver'
+        }
+      });
+    });
+
+    it('should return cached data on second request (IMDb ID)', async () => {
+      const mockMovieData = {
+        Title: 'Guardians of the Galaxy Vol. 2',
+        Year: '2017',
+        imdbID: 'tt3896198',
+        Response: 'True'
+      };
+
+      axios.get.mockResolvedValueOnce({ data: mockMovieData });
+
+      // First request - should call API
+      await request(app)
+        .get('/?i=tt3896198')
+        .expect(200);
+
+      expect(axios.get).toHaveBeenCalledTimes(1);
+
+      // Second request - should use cache
+      const response = await request(app)
+        .get('/?i=tt3896198')
+        .expect(200);
+
+      expect(response.body).toEqual(mockMovieData);
+      expect(axios.get).toHaveBeenCalledTimes(1); // Still only called once
+    });
+
+    it('should return cached data on second request (title)', async () => {
+      const mockMovieData = {
+        Title: 'Baby Driver',
+        Year: '2017',
+        imdbID: 'tt3890160',
+        Response: 'True'
+      };
+
+      axios.get.mockResolvedValueOnce({ data: mockMovieData });
+
+      // First request - should call API
+      await request(app)
+        .get('/?t=baby%20driver')
+        .expect(200);
+
+      expect(axios.get).toHaveBeenCalledTimes(1);
+
+      // Second request - should use cache
+      const response = await request(app)
+        .get('/?t=baby%20driver')
+        .expect(200);
+
+      expect(response.body).toEqual(mockMovieData);
+      expect(axios.get).toHaveBeenCalledTimes(1); // Still only called once
+    });
+
+    it('should handle API errors gracefully', async () => {
+      const mockError = {
+        Response: 'False',
+        Error: 'Movie not found!'
+      };
+
+      axios.get.mockResolvedValueOnce({ data: mockError });
+
+      const response = await request(app)
+        .get('/?i=invalidid')
+        .expect(404);
+
+      expect(response.body.error).toBe('Movie not found!');
+    });
+
+    it('should handle network errors gracefully', async () => {
+      axios.get.mockRejectedValueOnce(new Error('Network error'));
+
+      const response = await request(app)
+        .get('/?i=tt3896198')
+        .expect(500);
+
+      expect(response.body.error).toMatch(/Internal server error/i);
+    });
   });
-  
-  it("Third GET /?t=baby%20driver responds with movie data, without hitting OMDb", (done) => {
-	  chai.request(app)
-      .get('/?t=baby%20driver')
-      .end((err, res) => {
-        expect(res).to.have.status(200);
-        expect(err).to.be.null;
-        expect(res.body.Title).to.equal('Baby Driver');
-        done();
-    })
-	});
+
+  describe('Health check endpoints', () => {
+    it('should respond to health check', async () => {
+      const response = await request(app)
+        .get('/health')
+        .expect(200);
+
+      expect(response.body.status).toBe('OK');
+      expect(response.body.timestamp).toBeDefined();
+    });
+
+    it('should respond to cache status', async () => {
+      const response = await request(app)
+        .get('/cache-status')
+        .expect(200);
+
+      expect(typeof response.body).toBe('object');
+    });
+  });
+
+  describe('Cache expiration', () => {
+    it('should refresh stale cache data', async () => {
+      const mockMovieData = {
+        Title: 'Test Movie',
+        Year: '2023',
+        imdbID: 'tt1234567',
+        Response: 'True'
+      };
+
+      axios.get.mockResolvedValue({ data: mockMovieData });
+
+      // First request
+      await request(app)
+        .get('/?i=tt1234567')
+        .expect(200);
+
+      expect(axios.get).toHaveBeenCalledTimes(1);
+
+      // Manually make the cache entry stale
+      const cacheKey = 'imdb_tt1234567';
+      if (app.__cache[cacheKey]) {
+        app.__cache[cacheKey].timestamp = Date.now() - (25 * 60 * 60 * 1000);
+      }
+
+      // Second request should fetch fresh data due to stale cache
+      await request(app)
+        .get('/?i=tt1234567')
+        .expect(200);
+
+      expect(axios.get).toHaveBeenCalledTimes(2);
+    });
+  });
 });
